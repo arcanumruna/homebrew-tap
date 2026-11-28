@@ -10,8 +10,6 @@
 # Exit 0 on success; 1 on a refusal, with one stderr line "ci-publish: <reason>".
 set -euo pipefail
 
-GH_VERSION=2.106.0
-GH_SHA256=a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033
 TAP_URL=https://github.com/arcanumruna/homebrew-tap.git
 
 die() {
@@ -30,19 +28,9 @@ dist=$(cd "$dist" 2>/dev/null && pwd) || die "dist dir not found"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
-# gh: use the one on PATH, else a pinned linux/amd64 release tarball, checked, in a temp dir.
-if ! command -v gh >/dev/null 2>&1; then
-  [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || die "gh is missing and can only be installed on linux amd64"
-  tarball=gh_${GH_VERSION}_linux_amd64.tar.gz
-  curl -fsSL -o "$TMP/$tarball" "https://github.com/cli/cli/releases/download/v$GH_VERSION/$tarball" ||
-    die "cannot download gh $GH_VERSION"
-  printf '%s  %s\n' "$GH_SHA256" "$tarball" >"$TMP/gh.sha256"
-  (cd "$TMP" && sha256sum -c gh.sha256 >/dev/null 2>&1) || die "gh $GH_VERSION checksum mismatch"
-  tar -xzf "$TMP/$tarball" -C "$TMP"
-  mkdir -p "$TMP/bin"
-  cp "$TMP/gh_${GH_VERSION}_linux_amd64/bin/gh" "$TMP/bin/gh"
-  PATH="$TMP/bin:$PATH"
-fi
+# gh: the one on PATH, else the pinned release (see ensure-gh.sh).
+bash "$here/ensure-gh.sh" "$TMP/bin" || exit 1
+PATH="$TMP/bin:$PATH"
 
 # Identity of the token's user (the tap refuses anything but a users.noreply.github.com address).
 who=$(gh api user --jq '.login + " " + (.id | tostring)') || die "cannot read the token's user"

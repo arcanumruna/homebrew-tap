@@ -653,6 +653,7 @@ ci_setup() {
   begin_case "$1"
   mkdir -p "$C/clone/scripts" "$C/dist" "$C/log"
   cp "$CIP" "$C/clone/scripts/ci-publish.sh"
+  cp "$ROOT/scripts/ensure-gh.sh" "$C/clone/scripts/ensure-gh.sh"
   cat >"$C/clone/scripts/publish.sh" <<'STUB'
 #!/bin/bash
 {
@@ -711,6 +712,40 @@ for f in "$C/log/gh.argv" "$C/log/git.argv" "$C/log/publish.rec" "$C/out" "$C/er
   [ ! -e "$f" ] || { grep -qF -e "$FAKE_TOKEN" -e "$b64" "$f" && bad "token leaked into $(basename "$f")"; }
 done
 [ -s "$C/log/git.argv" ] || bad "git stub was not used"
+end_case
+
+
+# ------------------------------------------------------------------ ensure-gh.sh
+
+EG=$ROOT/scripts/ensure-gh.sh
+
+begin_case ensure_gh_present
+mkdir -p "$C/bin"
+PATH="$T/stubbin:$PATH" bash "$EG" "$C/bin" >"$C/out" 2>"$C/err" || bad "failed with gh on PATH"
+[ -z "$(ls -A "$C/bin")" ] || bad "installed gh although one is on PATH"
+end_case
+
+begin_case ensure_gh_usage
+RC=0
+bash "$EG" >"$C/out" 2>"$C/err" || RC=$?
+expect_rc 1
+grep -qx 'ensure-gh: usage: ensure-gh.sh <bin-dir>' "$C/err" || bad "usage message"
+end_case
+
+if [ "$(uname -s)-$(uname -m)" != Linux-x86_64 ]; then
+  begin_case ensure_gh_platform
+  mkdir -p "$C/empty"
+  for t in bash uname dirname mktemp rm; do ln -s "$(command -v $t)" "$C/empty/$t"; done
+  RC=0
+  PATH="$C/empty" "$C/empty/bash" "$EG" "$C/bin" >"$C/out" 2>"$C/err" || RC=$?
+  expect_rc 1
+  grep -qx 'ensure-gh: gh is missing and can only be installed on linux amd64' "$C/err" || bad "platform refusal"
+  end_case
+fi
+
+begin_case ensure_gh_pin
+grep -Eq '^GH_SHA256=[0-9a-f]{64}$' "$EG" || bad "gh sha256 pin missing"
+grep -Eq '^GH_VERSION=[0-9]+\.[0-9]+\.[0-9]+$' "$EG" || bad "gh version pin missing"
 end_case
 
 
