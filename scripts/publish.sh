@@ -16,7 +16,8 @@ GIT=${PUBLISH_GIT:-git}
 REPO_DIR=${PUBLISH_REPO_DIR:-$(cd "$(dirname "$0")/.." && pwd)}
 TAP=arcanumruna/homebrew-tap
 HOMEPAGE=https://github.com/$TAP
-TRAILER="Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+# PUBLISH_TRAILER: unset keeps this default; set but empty writes no trailer; else that line.
+TRAILER=${PUBLISH_TRAILER-"Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"}
 ALLOWLIST_PATH=audit_exceptions/mismatched_binary_allowlist.json
 
 die() {
@@ -396,7 +397,11 @@ commit_render() {
     fi
   done
   tap_git diff --cached --quiet && die "nothing to commit"
-  tap_git commit -q -m "$subject" -m "$TRAILER" || die "cannot commit"
+  if [ -n "$TRAILER" ]; then
+    tap_git commit -q -m "$subject" -m "$TRAILER" || die "cannot commit"
+  else
+    tap_git commit -q -m "$subject" || die "cannot commit"
+  fi
   if ! tap_git push -q origin main >/dev/null 2>&1; then
     tap_git reset -q --hard origin/main || die "push failed and reset failed"
     return 1
