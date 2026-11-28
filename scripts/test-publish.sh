@@ -1,0 +1,526 @@
+#!/bin/bash
+# Tests for scripts/publish.sh: goldens for render, and every refusal/resume path of
+# publish and rerender against a fake `gh` and local git repos. No network.
+# bash 3.2 compatible. Prints "ok <case>" per case; failures name relative files only.
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+PUB=$ROOT/scripts/publish.sh
+TD=$ROOT/scripts/testdata
+GOLD=$TD/golden
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+
+GHR=arcanumruna/homebrew-tap
+TRAILER_LINE="Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+ARC_ASSETS="arcanum-0.2.0-darwin-amd64.tar.gz arcanum-0.2.0-darwin-arm64.tar.gz arcanum-0.2.0-linux-amd64.tar.gz arcanum-0.2.0-linux-arm64.tar.gz arcanum-0.2.0-windows-amd64.zip"
+RUNE_ASSETS="rune-0.1.7-darwin-amd64.tar.gz rune-0.1.7-darwin-arm64.tar.gz rune-0.1.7-linux-amd64.tar.gz rune-0.1.7-linux-arm64.tar.gz"
+RUNE_X86_ASSETS="rune-0.1.7-darwin-amd64.tar.gz rune-0.1.7-linux-amd64.tar.gz rune-0.1.7-linux-arm64.tar.gz"
+
+FAILED=0
+CF=0
+CASE=
+C=
+CLI=
+VER=
+TAG=
+ASSETS=
+
+# ------------------------------------------------------------------ fake gh
+
+cat >"$T/fakegh" <<'FAKE'
+#!/bin/bash
+# Fake gh. State lives in files under $FAKE_DIR: state (absent|draft|published|error),
+# tagref (none|exists|error), digestmode (normal|wrong|null), createrc, editrc, dist.
+echo "$*" >>"$FAKE_DIR/log"
+rd() { cat "$FAKE_DIR/$1" 2>/dev/null || echo "$2"; }
+dist=$(cat "$FAKE_DIR/dist")
+case "$1 $2" in
+  "release view")
+    st=$(rd state absent)
+    case $st in
+      absent) echo "release not found" >&2; exit 1 ;;
+      error) echo "HTTP 502" >&2; exit 1 ;;
+    esac
+    mode=$(rd digestmode normal)
+    draft=false
+    [ "$st" = draft ] && draft=true
+    printf '{"tagName":"%s","isDraft":%s,"assets":[' "$3" "$draft"
+    first=1
+    for f in $(ls "$dist" | LC_ALL=C sort); do
+      case $mode in
+        normal) d="\"sha256:$(shasum -a 256 "$dist/$f" | cut -d' ' -f1)\"" ;;
+        wrong) d="\"sha256:$(printf '%064d' 0)\"" ;;
+        null) d=null ;;
+      esac
+      [ "$first" = 1 ] || printf ','
+      first=0
+      printf '{"name":"%s","digest":%s}' "$f" "$d"
+    done
+    printf ']}\n'
+    ;;
+  "api repos/"*)
+    case $(rd tagref none) in
+      none) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+      exists) echo '{"ref":"refs/tags/x"}' ;;
+      *) echo "HTTP 500" >&2; exit 1 ;;
+    esac
+    ;;
+  "release create")
+    rc=$(rd createrc 0)
+    [ "$rc" = 0 ] && echo draft >"$FAKE_DIR/state"
+    exit "$rc"
+    ;;
+  "release edit")
+    rc=$(rd editrc 0)
+    [ "$rc" = 0 ] && echo published >"$FAKE_DIR/state"
+    exit "$rc"
+    ;;
+  "release download")
+    pat=
+    dir=
+    while [ $# -gt 0 ]; do
+      case $1 in
+        --pattern) pat=$2; shift ;;
+        --dir) dir=$2; shift ;;
+      esac
+      shift
+    done
+    cp "$dist/$pat" "$dir/$pat"
+    ;;
+  *) echo "fake gh: unexpected $*" >&2; exit 2 ;;
+esac
+FAKE
+chmod +x "$T/fakegh"
+
+# ------------------------------------------------------------------ helpers
+
+begin_case() {
+  CF=0
+  CASE=$1
+  C=$T/$1
+  mkdir -p "$C"
+}
+
+bad() {
+  CF=1
+  echo "  $CASE: $1"
+}
+
+end_case() {
+  if [ "$CF" = 0 ]; then
+    echo "ok $CASE"
+  else
+    echo "FAIL $CASE"
+    FAILED=1
+  fi
+}
+
+# diff_files <label> <expected-file> <actual-file>
+diff_files() {
+  diff -u --label "expected/$CASE/$1" --label "actual/$CASE/$1" "$2" "$3" || bad "$1 differs"
+}
+
+# run_pub <publish.sh args...>: runs in the case dir, sets RC, out and err files.
+run_pub() {
+  RC=0
+  (cd "$C" && PUBLISH_GH="$T/fakegh" PUBLISH_GIT=git PUBLISH_REPO_DIR="$C/tap" FAKE_DIR="$C/fake" \
+    bash "$PUB" "$@" >"$C/out" 2>"$C/err") || RC=$?
+}
+
+expect_rc() {
+  [ "$RC" = "$1" ] || bad "exit code $RC, want $1"
+}
+
+expect_stderr() {
+  printf '%s\n' "$1" >"$C/exp.err"
+  diff_files stderr "$C/exp.err" "$C/err"
+}
+
+expect_ok() {
+  expect_rc 0
+  [ ! -s "$C/err" ] || bad "unexpected stderr"
+}
+
+# expect_refusal <message-after-"publish: ">
+expect_refusal() {
+  expect_rc 1
+  expect_stderr "publish: $1"
+  [ ! -s "$C/out" ] || bad "unexpected stdout"
+}
+
+expect_log() {
+  printf '%s\n' "$1" >"$C/exp.log"
+  diff_files gh.log "$C/exp.log" "$C/fake/log"
+}
+
+expect_no_gh() {
+  [ ! -s "$C/fake/log" ] || bad "gh was called"
+}
+
+# ------------------------------------------------------------------ fixtures
+
+mk_tap() {
+  git init -q --bare "$C/origin.git"
+  git -C "$C/origin.git" symbolic-ref HEAD refs/heads/main
+  git init -q "$C/tap"
+  git -C "$C/tap" symbolic-ref HEAD refs/heads/main
+  echo tap >"$C/tap/README.md"
+  git -C "$C/tap" add -A
+  git -C "$C/tap" -c user.name=test -c user.email=test@example.com commit -q -m init
+  git -C "$C/tap" remote add origin "$C/origin.git"
+  git -C "$C/tap" push -q -u origin main
+  git -C "$C/tap" config user.name test
+  git -C "$C/tap" config user.email 1+test@users.noreply.github.com
+}
+
+# tap_commit <subject>: commit everything in the tap and push it.
+tap_commit() {
+  git -C "$C/tap" add -A
+  git -C "$C/tap" commit -q -m "$1"
+  git -C "$C/tap" push -q origin main
+}
+
+mk_dist() {
+  local n
+  mkdir -p "$C/dist"
+  for n in $ASSETS; do
+    printf 'content of %s\n' "$n" >"$C/dist/$n"
+  done
+  (cd "$C/dist" && shasum -a 256 $ASSETS >SHA256SUMS)
+}
+
+# mk_fake <state> <tagref> <digestmode>
+mk_fake() {
+  mkdir -p "$C/fake"
+  echo "$1" >"$C/fake/state"
+  echo "$2" >"$C/fake/tagref"
+  echo "$3" >"$C/fake/digestmode"
+  echo "$C/dist" >"$C/fake/dist"
+}
+
+# setup <case> <arcanum|rune|rune-x86only>
+setup() {
+  begin_case "$1"
+  case $2 in
+    arcanum) CLI=arcanum VER=0.2.0 ASSETS=$ARC_ASSETS ;;
+    rune) CLI=rune VER=0.1.7 ASSETS=$RUNE_ASSETS ;;
+    rune-x86only) CLI=rune VER=0.1.7 ASSETS=$RUNE_X86_ASSETS ;;
+  esac
+  TAG=$CLI-v$VER
+  mk_tap
+  mk_dist
+  mk_fake absent none normal
+}
+
+# render files of the current dist into the tap working tree
+render_into_tap() {
+  mkdir -p "$C/tap/Formula"
+  bash "$PUB" render formula "$CLI" "$VER" "$C/dist/SHA256SUMS" >"$C/tap/Formula/$CLI.rb"
+  if [ "$CLI" = arcanum ]; then
+    mkdir -p "$C/tap/bucket"
+    bash "$PUB" render scoop arcanum "$VER" "$C/dist/SHA256SUMS" >"$C/tap/bucket/arcanum.json"
+  else
+    mkdir -p "$C/tap/audit_exceptions"
+    bash "$PUB" render allowlist rune "$VER" "$C/dist/SHA256SUMS" >"$C/tap/audit_exceptions/mismatched_binary_allowlist.json"
+    [ -s "$C/tap/audit_exceptions/mismatched_binary_allowlist.json" ] || rm -rf "$C/tap/audit_exceptions"
+  fi
+}
+
+LOG_VIEW() { echo "release view $TAG --repo $GHR --json tagName,isDraft,assets"; }
+LOG_API() { echo "api repos/$GHR/git/ref/tags/$TAG"; }
+LOG_EDIT() { echo "release edit $TAG --repo $GHR --draft=false"; }
+LOG_CREATE() {
+  local f files=""
+  for f in $(ls "$C/dist" | LC_ALL=C sort); do
+    files="$files dist/$f"
+  done
+  echo "release create $TAG --repo $GHR --draft --title $CLI $VER --notes $CLI $VER$files"
+}
+
+origin_show() { git -C "$C/origin.git" show "main:$1"; }
+origin_subject() { git -C "$C/origin.git" log -1 --format=%s main; }
+
+# tap_at_origin: the tap clone is on origin's main with a clean tree
+tap_at_origin() {
+  [ "$(git -C "$C/tap" rev-parse HEAD)" = "$(git -C "$C/origin.git" rev-parse main)" ] || bad "tap HEAD differs from origin main"
+  [ -z "$(git -C "$C/tap" status --porcelain)" ] || bad "tap tree not clean"
+}
+
+# check_pushed_render: origin's main holds the render of the current dist
+check_pushed_render() {
+  bash "$PUB" render formula "$CLI" "$VER" "$C/dist/SHA256SUMS" >"$C/exp.rb"
+  origin_show "Formula/$CLI.rb" >"$C/act.rb"
+  diff_files "Formula/$CLI.rb" "$C/exp.rb" "$C/act.rb"
+  if [ "$CLI" = arcanum ]; then
+    bash "$PUB" render scoop arcanum "$VER" "$C/dist/SHA256SUMS" >"$C/exp.json"
+    origin_show bucket/arcanum.json >"$C/act.json"
+    diff_files bucket/arcanum.json "$C/exp.json" "$C/act.json"
+  fi
+  if [ "$CLI" = rune ]; then
+    bash "$PUB" render allowlist rune "$VER" "$C/dist/SHA256SUMS" >"$C/exp.al"
+    if [ -s "$C/exp.al" ]; then
+      origin_show audit_exceptions/mismatched_binary_allowlist.json >"$C/act.al"
+      diff_files allowlist "$C/exp.al" "$C/act.al"
+    elif git -C "$C/origin.git" cat-file -e main:audit_exceptions/mismatched_binary_allowlist.json 2>/dev/null; then
+      bad "allowlist present in tree"
+    fi
+  fi
+}
+
+# ------------------------------------------------------------------ render
+
+case_render() { # <case> <golden> <render args...>
+  local name=$1 golden=$2
+  shift 2
+  begin_case "$name"
+  run_pub render "$@"
+  expect_ok
+  diff_files "$golden" "$GOLD/$golden" "$C/out"
+  end_case
+}
+
+case_render render_arcanum arcanum.rb formula arcanum 0.2.0 "$TD/arcanum-SHA256SUMS"
+case_render render_rune rune.rb formula rune 0.1.7 "$TD/rune-SHA256SUMS"
+case_render render_rune_x86only rune-x86only.rb formula rune 0.1.7 "$TD/rune-x86only-SHA256SUMS"
+case_render render_scoop arcanum.json scoop arcanum 0.2.0 "$TD/arcanum-SHA256SUMS"
+case_render render_allowlist_x86only mismatched_binary_allowlist.json allowlist rune 0.1.7 "$TD/rune-x86only-SHA256SUMS"
+
+begin_case render_allowlist_arm
+run_pub render allowlist rune 0.1.7 "$TD/rune-SHA256SUMS"
+expect_ok
+[ ! -s "$C/out" ] || bad "allowlist output not empty"
+end_case
+
+begin_case render_missing_asset
+grep -v 'arcanum-0.2.0-linux-arm64.tar.gz' "$TD/arcanum-SHA256SUMS" >"$C/sums"
+run_pub render formula arcanum 0.2.0 sums
+expect_refusal "missing arcanum-0.2.0-linux-arm64.tar.gz"
+end_case
+
+for v in v0.2.0 0.2 0.2.0-rc1; do
+  begin_case "render_bad_version_$v"
+  run_pub render formula arcanum "$v" "$TD/arcanum-SHA256SUMS"
+  expect_refusal "version must be x.y.z"
+  end_case
+done
+
+# ------------------------------------------------------------------ publish: happy
+
+case_publish_happy() { # <case> <kind>
+  setup "$1" "$2"
+  run_pub publish "$CLI" "$VER" dist
+  expect_ok
+  expect_log "$(LOG_VIEW)
+$(LOG_API)
+$(LOG_CREATE)
+$(LOG_VIEW)
+$(LOG_EDIT)"
+  [ "$(origin_subject)" = "$CLI $VER" ] || bad "origin commit subject"
+  git -C "$C/origin.git" log -1 --format=%B main | grep -qxF "$TRAILER_LINE" || bad "commit trailer missing"
+  check_pushed_render
+  tap_at_origin
+  end_case
+}
+
+case_publish_happy publish_happy_arcanum arcanum
+case_publish_happy publish_happy_rune rune
+case_publish_happy publish_happy_rune_x86only rune-x86only
+
+# ------------------------------------------------------------------ publish: release/tag states
+
+setup publish_existing_release arcanum
+mk_fake published none normal
+run_pub publish arcanum 0.2.0 dist
+expect_refusal "release arcanum-v0.2.0 already exists"
+expect_log "$(LOG_VIEW)"
+end_case
+
+setup publish_resume_draft arcanum
+mk_fake draft none normal
+run_pub publish arcanum 0.2.0 dist
+expect_ok
+expect_log "$(LOG_VIEW)
+$(LOG_EDIT)"
+[ "$(origin_subject)" = "arcanum 0.2.0" ] || bad "origin commit subject"
+check_pushed_render
+tap_at_origin
+end_case
+
+setup publish_resume_null_digest rune
+mk_fake draft none null
+run_pub publish rune 0.1.7 dist
+expect_ok
+[ "$(grep -c '^release download ' "$C/fake/log")" = 5 ] || bad "expected 5 asset downloads"
+[ "$(grep -c '^release create ' "$C/fake/log" || true)" = 0 ] || bad "release create called"
+[ "$(tail -n 1 "$C/fake/log")" = "$(LOG_EDIT)" ] || bad "release edit not last"
+check_pushed_render
+end_case
+
+setup publish_draft_mismatch arcanum
+mk_fake draft none wrong
+run_pub publish arcanum 0.2.0 dist
+expect_refusal "draft arcanum-v0.2.0 differs from dist; delete it and rerun"
+expect_log "$(LOG_VIEW)"
+end_case
+
+setup publish_bare_tag arcanum
+mk_fake absent exists normal
+run_pub publish arcanum 0.2.0 dist
+expect_refusal "tag arcanum-v0.2.0 already exists"
+expect_log "$(LOG_VIEW)
+$(LOG_API)"
+end_case
+
+setup publish_api_error_release arcanum
+mk_fake error none normal
+run_pub publish arcanum 0.2.0 dist
+expect_refusal "cannot query release arcanum-v0.2.0"
+expect_log "$(LOG_VIEW)"
+end_case
+
+setup publish_api_error_tag arcanum
+mk_fake absent error normal
+run_pub publish arcanum 0.2.0 dist
+expect_refusal "cannot query tag arcanum-v0.2.0"
+expect_log "$(LOG_VIEW)
+$(LOG_API)"
+end_case
+
+# ------------------------------------------------------------------ publish: dist guards
+
+setup publish_checksum_mismatch arcanum
+echo tampered >>"$C/dist/arcanum-0.2.0-darwin-amd64.tar.gz"
+run_pub publish arcanum 0.2.0 dist
+expect_refusal "checksum mismatch"
+expect_no_gh
+end_case
+
+setup publish_extra_file arcanum
+echo stray >"$C/dist/stray.txt"
+run_pub publish arcanum 0.2.0 dist
+expect_refusal "unlisted file stray.txt"
+expect_no_gh
+end_case
+
+# ------------------------------------------------------------------ publish: tap guards
+
+setup publish_dirty_tree arcanum
+echo x >"$C/tap/untracked.txt"
+run_pub publish arcanum 0.2.0 dist
+expect_refusal "tap tree not clean"
+expect_no_gh
+end_case
+
+setup publish_not_main arcanum
+git -C "$C/tap" checkout -q -b other
+run_pub publish arcanum 0.2.0 dist
+expect_refusal "tap not on main"
+expect_no_gh
+end_case
+
+setup publish_behind_origin arcanum
+git clone -q "$C/origin.git" "$C/clone2"
+echo more >"$C/clone2/more.txt"
+git -C "$C/clone2" add -A
+git -C "$C/clone2" -c user.name=test -c user.email=test@example.com commit -q -m more
+git -C "$C/clone2" push -q origin main
+run_pub publish arcanum 0.2.0 dist
+expect_refusal "tap not equal to origin/main"
+expect_no_gh
+end_case
+
+setup publish_bad_email arcanum
+git -C "$C/tap" config user.email someone@example.com
+run_pub publish arcanum 0.2.0 dist
+expect_refusal "git user.email must be a users.noreply.github.com address"
+expect_no_gh
+end_case
+
+# ------------------------------------------------------------------ publish: push failure and resume
+
+setup publish_push_fails arcanum
+git -C "$C/tap" config remote.origin.pushurl "$C/nonexistent.git"
+run_pub publish arcanum 0.2.0 dist
+expect_refusal "push failed; release arcanum-v0.2.0 left as draft"
+expect_log "$(LOG_VIEW)
+$(LOG_API)
+$(LOG_CREATE)
+$(LOG_VIEW)"
+tap_at_origin
+end_case
+
+setup resume_after_push_failure arcanum
+git -C "$C/tap" config remote.origin.pushurl "$C/nonexistent.git"
+run_pub publish arcanum 0.2.0 dist
+expect_rc 1
+git -C "$C/tap" config --unset remote.origin.pushurl
+run_pub publish arcanum 0.2.0 dist
+expect_ok
+[ "$(grep -c '^release create ' "$C/fake/log")" = 1 ] || bad "release create not exactly once"
+[ "$(tail -n 1 "$C/fake/log")" = "$(LOG_EDIT)" ] || bad "release edit not last"
+[ "$(origin_subject)" = "arcanum 0.2.0" ] || bad "origin commit subject"
+check_pushed_render
+tap_at_origin
+end_case
+
+setup resume_after_push arcanum
+mk_fake draft none normal
+render_into_tap
+tap_commit "arcanum 0.2.0"
+before=$(git -C "$C/origin.git" rev-parse main)
+run_pub publish arcanum 0.2.0 dist
+expect_ok
+expect_log "$(LOG_VIEW)
+$(LOG_EDIT)"
+[ "$(git -C "$C/origin.git" rev-parse main)" = "$before" ] || bad "origin main moved"
+tap_at_origin
+end_case
+
+setup resume_after_push_differs arcanum
+mk_fake draft none normal
+render_into_tap
+echo '# drift' >>"$C/tap/Formula/arcanum.rb"
+tap_commit "arcanum 0.2.0"
+run_pub publish arcanum 0.2.0 dist
+expect_refusal "tap HEAD is arcanum 0.2.0 but differs from the render"
+expect_log "$(LOG_VIEW)"
+end_case
+
+# ------------------------------------------------------------------ rerender
+
+setup rerender_happy arcanum
+mk_fake published none normal
+mkdir -p "$C/tap/Formula" "$C/tap/bucket"
+echo old >"$C/tap/Formula/arcanum.rb"
+echo '{}' >"$C/tap/bucket/arcanum.json"
+tap_commit "arcanum 0.1.0"
+run_pub rerender arcanum 0.2.0 dist
+expect_ok
+expect_log "$(LOG_VIEW)"
+[ "$(origin_subject)" = "arcanum 0.2.0: formula update" ] || bad "origin commit subject"
+check_pushed_render
+tap_at_origin
+end_case
+
+setup rerender_rune_removes_allowlist rune
+mk_fake published none normal
+mkdir -p "$C/tap/Formula" "$C/tap/audit_exceptions"
+echo old >"$C/tap/Formula/rune.rb"
+echo '["rune"]' >"$C/tap/audit_exceptions/mismatched_binary_allowlist.json"
+tap_commit "rune 0.1.6"
+run_pub rerender rune 0.1.7 dist
+expect_ok
+check_pushed_render
+tap_at_origin
+end_case
+
+setup rerender_absent arcanum
+run_pub rerender arcanum 0.2.0 dist
+expect_refusal "release arcanum-v0.2.0 does not exist"
+expect_log "$(LOG_VIEW)"
+end_case
+
+exit "$FAILED"
