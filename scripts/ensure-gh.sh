@@ -1,7 +1,8 @@
 #!/bin/bash
 # Make sure `gh` is available: ensure-gh.sh <bin-dir>
 # Does nothing when gh is on PATH. Otherwise installs the pinned linux amd64 release into <bin-dir> (sha256 checked);
-# the caller puts <bin-dir> on PATH. Exit 0 on success; 1 on a refusal, with one stderr line "ensure-gh: <reason>".
+# the caller puts <bin-dir> on PATH. ENSURE_GH_BASE and ENSURE_GH_PLATFORM override the download base and the
+# platform string (tests only). Exit 0 on success; 1 on a refusal, with one stderr line "ensure-gh: <reason>".
 set -euo pipefail
 
 GH_VERSION=2.106.0
@@ -16,7 +17,7 @@ die() {
 [ $# -eq 1 ] || die "usage: ensure-gh.sh <bin-dir>"
 bin=$1
 command -v gh >/dev/null 2>&1 && exit 0
-[ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || die "gh is missing and can only be installed on linux amd64"
+[ "${ENSURE_GH_PLATFORM:-$(uname -s)-$(uname -m)}" = Linux-x86_64 ] || die "gh is missing and can only be installed on linux amd64"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

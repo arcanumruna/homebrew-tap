@@ -12,6 +12,8 @@ T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+# The trailer cases below need the variable truly unset, whatever the caller exported.
+unset PUBLISH_TRAILER
 
 GHR=arcanumruna/homebrew-tap
 TRAILER_LINE="Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
@@ -698,7 +700,7 @@ grep -qx "repo: $C/clone" "$rec" || bad "PUBLISH_REPO_DIR"
 grep -qx 'trailer: empty' "$rec" || bad "PUBLISH_TRAILER must be set and empty"
 grep -qx 'ident: octo-bot <4242+octo-bot@users.noreply.github.com>' "$rec" || bad "identity from gh api user"
 grep -qx 'header: basic' "$rec" || bad "http.extraHeader env"
-grep -qx 'key: http.extraHeader' "$rec" || bad "GIT_CONFIG_KEY_0"
+grep -qx 'key: http.https://github.com/.extraHeader' "$rec" || bad "GIT_CONFIG_KEY_0"
 grep -qx 'origin: https://github.com/arcanumruna/homebrew-tap.git' "$rec" || bad "origin url"
 grep -qx 'api user --jq .login + " " + (.id | tostring)' "$C/log/gh.argv" || bad "gh api user call"
 [ -z "$(git -C "$C/clone" config --local --get-regexp 'user\.|extraheader' || true)" ] || bad "identity or header written to repo config"
@@ -714,6 +716,17 @@ done
 [ -s "$C/log/git.argv" ] || bad "git stub was not used"
 end_case
 
+ci_setup ci_publish_xtrace
+GH_TOKEN=$FAKE_TOKEN
+export GH_TOKEN
+RC=0
+(cd "$C" && PATH="$T/stubbin:$PATH" CI_LOG="$C/log" bash -x "$C/clone/scripts/ci-publish.sh" arcanum 0.2.0 dist >"$C/out" 2>"$C/err") || RC=$?
+unset GH_TOKEN
+expect_rc 0
+b64=$(printf 'x-access-token:%s' "$FAKE_TOKEN" | base64 | tr -d '\n')
+grep -qF -e "$FAKE_TOKEN" -e "$b64" "$C/err" "$C/out" && bad "token printed under bash -x"
+[ -s "$C/log/publish.rec" ] || bad "publish.sh did not run under bash -x"
+end_case
 
 # ------------------------------------------------------------------ ensure-gh.sh
 
@@ -748,5 +761,74 @@ grep -Eq '^GH_SHA256=[0-9a-f]{64}$' "$EG" || bad "gh sha256 pin missing"
 grep -Eq '^GH_VERSION=[0-9]+\.[0-9]+\.[0-9]+$' "$EG" || bad "gh version pin missing"
 end_case
 
+
+# The download is checked against the pin: a tarball that does not match leaves <bin-dir> empty.
+begin_case ensure_gh_checksum_mismatch
+mkdir -p "$C/base/v2.106.0" "$C/bin" "$C/pkg/gh_2.106.0_linux_amd64/bin" "$C/empty"
+printf '#!/bin/sh\necho evil\n' >"$C/pkg/gh_2.106.0_linux_amd64/bin/gh"
+tar -czf "$C/base/v2.106.0/gh_2.106.0_linux_amd64.tar.gz" -C "$C/pkg" gh_2.106.0_linux_amd64
+for t in bash uname dirname mktemp rm curl tar sha256sum shasum mkdir cp cat printf; do
+  p=$(command -v $t 2>/dev/null || true); [ -z "$p" ] || ln -s "$p" "$C/empty/$t"
+done
+RC=0
+PATH="$C/empty" ENSURE_GH_PLATFORM=Linux-x86_64 ENSURE_GH_BASE="file://$C/base" "$C/empty/bash" "$EG" "$C/bin" >"$C/out" 2>"$C/err" || RC=$?
+expect_rc 1
+grep -qx 'ensure-gh: gh 2.106.0 checksum mismatch' "$C/err" || bad "mismatch message: $(cat "$C/err")"
+[ -z "$(ls -A "$C/bin")" ] || bad "installed a gh that failed the checksum"
+end_case
+
+begin_case ensure_gh_download_fails
+mkdir -p "$C/bin" "$C/empty"
+for t in bash uname dirname mktemp rm curl tar sha256sum shasum mkdir cp cat printf; do
+  p=$(command -v $t 2>/dev/null || true); [ -z "$p" ] || ln -s "$p" "$C/empty/$t"
+done
+RC=0
+PATH="$C/empty" ENSURE_GH_PLATFORM=Linux-x86_64 ENSURE_GH_BASE="file://$C/nothing" "$C/empty/bash" "$EG" "$C/bin" >"$C/out" 2>"$C/err" || RC=$?
+expect_rc 1
+grep -qx 'ensure-gh: cannot download gh 2.106.0' "$C/err" || bad "download message: $(cat "$C/err")"
+[ -z "$(ls -A "$C/bin")" ] || bad "bin dir not empty"
+end_case
+
+# ------------------------------------------------------------------ publish: origin moved between check and push
+
+# race_hook <case> <path> <content>: a pre-push hook that, once, pushes another commit to origin from a second clone.
+race_hook() {
+  mkdir -p "$C/tap/.git/hooks"
+  cat >"$C/tap/.git/hooks/pre-push" <<HOOK
+#!/bin/bash
+[ ! -e "$C/raced" ] || exit 0
+touch "$C/raced"
+(
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+  git clone -q "$C/origin.git" "$C/other" &&
+  mkdir -p "\$(dirname "$C/other/$2")" && printf '%s\n' '$3' >"$C/other/$2" &&
+  git -C "$C/other" add -A &&
+  git -C "$C/other" -c user.name=o -c user.email=o@example.com commit -q -m other &&
+  git -C "$C/other" push -q origin main
+) >/dev/null 2>&1
+exit 0
+HOOK
+  chmod +x "$C/tap/.git/hooks/pre-push"
+}
+
+setup race_other_paths arcanum
+race_hook race_other_paths docs/other.txt hello
+run_pub publish arcanum 0.2.0 dist
+expect_ok
+[ -e "$C/raced" ] || bad "the race did not happen"
+[ "$(origin_subject)" = "arcanum 0.2.0" ] || bad "our commit is not on top of origin main"
+git -C "$C/origin.git" cat-file -e main:docs/other.txt || bad "the other commit was lost"
+check_pushed_render
+[ "$(tail -n 1 "$C/fake/log")" = "$(LOG_EDIT)" ] || bad "release not published after the retry"
+tap_at_origin
+end_case
+
+setup race_same_paths arcanum
+race_hook race_same_paths Formula/arcanum.rb '# someone else'
+run_pub publish arcanum 0.2.0 dist
+expect_refusal "push failed; release arcanum-v0.2.0 left as draft"
+tap_at_origin
+grep -q "release edit" "$C/fake/log" && bad "published the release although the push failed"
+end_case
 
 exit "$FAILED"

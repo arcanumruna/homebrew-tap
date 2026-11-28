@@ -9,6 +9,8 @@
 # GIT_CONFIG_* http.extraHeader env.
 # Exit 0 on success; 1 on a refusal, with one stderr line "ci-publish: <reason>".
 set -euo pipefail
+# Tracing off: under `bash -x` the token would be printed by the first command that expands it.
+{ set +x; } 2>/dev/null
 
 TAP_URL=https://github.com/arcanumruna/homebrew-tap.git
 
@@ -41,8 +43,9 @@ export GIT_AUTHOR_NAME=$login GIT_COMMITTER_NAME=$login
 export GIT_AUTHOR_EMAIL="$id+$login@users.noreply.github.com" GIT_COMMITTER_EMAIL="$id+$login@users.noreply.github.com"
 
 # Push/fetch credentials through env only.
+# Scoped to github.com so no other remote a child git process contacts gets the header.
 auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
-export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth"
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth"
 unset auth
 
 git -C "$repo" remote set-url origin "$TAP_URL"

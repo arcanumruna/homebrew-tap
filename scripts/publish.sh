@@ -403,6 +403,16 @@ commit_render() {
     tap_git commit -q -m "$subject" || die "cannot commit"
   fi
   if ! tap_git push -q origin main >/dev/null 2>&1; then
+    # Two releases (arcanum and rune) may race on main: if origin moved, replay our one commit on top of it once,
+    # but only if the managed paths still render exactly as intended (they do not overlap between the CLIs).
+    if tap_git fetch -q origin >/dev/null 2>&1 &&
+      [ "$(tap_git rev-parse HEAD~1)" != "$(tap_git rev-parse origin/main)" ] &&
+      tap_git rebase -q origin/main >/dev/null 2>&1 &&
+      render_matches_head "$rd" "$cli" &&
+      tap_git push -q origin main >/dev/null 2>&1; then
+      return 0
+    fi
+    tap_git rebase --abort >/dev/null 2>&1 || true
     tap_git reset -q --hard origin/main || die "push failed and reset failed"
     return 1
   fi
