@@ -37,7 +37,7 @@ check_cli() {
 }
 
 check_version() {
-  printf '%s\n' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || die "version must be x.y.z"
+  [[ $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "version must be x.y.z"
 }
 
 # sha_of <sums> <asset>: the hash listed for an asset, empty when absent.
@@ -115,8 +115,14 @@ EOF
   else
     cat <<EOF
   on_macos do
-    url "$base/$cli-$ver-darwin-amd64.tar.gz"
-    sha256 "$dm"
+    on_arm do
+      url "$base/$cli-$ver-darwin-amd64.tar.gz"
+      sha256 "$dm"
+    end
+    on_intel do
+      url "$base/$cli-$ver-darwin-amd64.tar.gz"
+      sha256 "$dm"
+    end
   end
 EOF
   fi
@@ -293,11 +299,20 @@ view_release() {
     fi
     die "cannot query release $tag"
   fi
-  if printf '%s' "$REL_JSON" | python3 -I -c 'import json,sys; sys.exit(0 if json.load(sys.stdin)["isDraft"] else 1)'; then
-    REL_STATE=draft
-  else
-    REL_STATE=published
-  fi
+  REL_STATE=$(printf '%s' "$REL_JSON" | python3 -I -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)["isDraft"]
+    if d is not True and d is not False:
+        raise ValueError
+    print("draft" if d else "published")
+except Exception:
+    sys.exit(2)
+' 2>/dev/null) || die "cannot query release $tag"
+  case $REL_STATE in
+    draft | published) ;;
+    *) die "cannot query release $tag" ;;
+  esac
 }
 
 # release_digests <tag>: digests of REL_JSON's assets, like dist_digests. An empty
@@ -308,22 +323,34 @@ release_digests() {
 import json, sys
 for a in json.load(sys.stdin)["assets"]:
     print(a["name"] + "\t" + (a.get("digest") or ""))
-' >"$TMP/assets.txt"
+' >"$TMP/assets.txt" 2>/dev/null || return 1
+  : >"$TMP/remote.unsorted"
   while IFS="$(printf '\t')" read -r name digest; do
     if [ -z "$digest" ]; then
-      dl=$(mktemp -d "$TMP/dl.XXXXXX")
-      "$GH" release download "$tag" --repo "$TAP" --pattern "$name" --dir "$dl" >/dev/null 2>&1 || die "cannot query release $tag"
+      dl=$(mktemp -d "$TMP/dl.XXXXXX") || return 1
+      "$GH" release download "$tag" --repo "$TAP" --pattern "$name" --dir "$dl" >/dev/null 2>"$TMP/dl.err" || return 1
       digest="sha256:$(shasum -a 256 "$dl/$name" | awk '{ print $1 }')"
     fi
-    printf '%s\t%s\n' "$name" "$digest"
-  done <"$TMP/assets.txt" | LC_ALL=C sort
+    printf '%s\t%s\n' "$name" "$digest" >>"$TMP/remote.unsorted"
+  done <"$TMP/assets.txt"
+  LC_ALL=C sort "$TMP/remote.unsorted"
 }
 
 release_matches_dist() {
   local tag=$1 dist=$2
-  release_digests "$tag" >"$TMP/remote.txt"
+  release_digests "$tag" >"$TMP/remote.txt" || die "cannot query release $tag"
   dist_digests "$dist" >"$TMP/local.txt"
   cmp -s "$TMP/remote.txt" "$TMP/local.txt"
+}
+
+# check_tag_absent <tag>: the tag must not exist (only HTTP 404 is accepted).
+check_tag_absent() {
+  local tag=$1 rc=0
+  "$GH" api "repos/$TAP/git/ref/tags/$tag" >/dev/null 2>"$TMP/gh.err" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    die "tag $tag already exists"
+  fi
+  grep -q 'HTTP 404' "$TMP/gh.err" || die "cannot query tag $tag"
 }
 
 # ---------------------------------------------------------------- tap repo
@@ -333,16 +360,15 @@ tap_git() {
 }
 
 check_tap() {
-  local email
+  local v
   [ -z "$(tap_git status --porcelain)" ] || die "tap tree not clean"
   [ "$(tap_git rev-parse --abbrev-ref HEAD)" = main ] || die "tap not on main"
   tap_git fetch -q origin || die "cannot fetch origin"
   [ "$(tap_git rev-parse HEAD)" = "$(tap_git rev-parse origin/main)" ] || die "tap not equal to origin/main"
-  email=$(tap_git config user.email || true)
-  case $email in
-    *@users.noreply.github.com) ;;
-    *) die "git user.email must be a users.noreply.github.com address" ;;
-  esac
+  for v in GIT_AUTHOR_IDENT GIT_COMMITTER_IDENT; do
+    tap_git var $v 2>/dev/null | grep -q '@users\.noreply\.github\.com> ' ||
+      die "git user.email must be a users.noreply.github.com address"
+  done
 }
 
 # render_matches_head <render-dir> <cli>: do the managed paths at HEAD equal the render?
@@ -372,7 +398,7 @@ commit_render() {
   tap_git diff --cached --quiet && die "nothing to commit"
   tap_git commit -q -m "$subject" -m "$TRAILER" || die "cannot commit"
   if ! tap_git push -q origin main >/dev/null 2>&1; then
-    tap_git reset -q --hard origin/main
+    tap_git reset -q --hard origin/main || die "push failed and reset failed"
     return 1
   fi
 }
@@ -392,20 +418,15 @@ cmd_publish() {
     published) die "release $tag already exists" ;;
     draft)
       release_matches_dist "$tag" "$dist" || die "draft $tag differs from $dist; delete it and rerun"
+      check_tag_absent "$tag"
       ;;
     absent)
-      rc=0
-      "$GH" api "repos/$TAP/git/ref/tags/$tag" >/dev/null 2>"$TMP/gh.err" || rc=$?
-      if [ "$rc" -eq 0 ]; then
-        die "tag $tag already exists"
-      fi
-      grep -q 'HTTP 404' "$TMP/gh.err" || die "cannot query tag $tag"
-      local files=""
-      for f in $(ls "$dist" | LC_ALL=C sort); do
-        files="$files $dist/$f"
-      done
-      # shellcheck disable=SC2086
-      "$GH" release create "$tag" --repo "$TAP" --draft --title "$cli $ver" --notes "$cli $ver" $files >/dev/null ||
+      check_tag_absent "$tag"
+      local files=()
+      while IFS= read -r f; do
+        files+=("$dist/$f")
+      done < <(ls "$dist" | LC_ALL=C sort)
+      "$GH" release create "$tag" --repo "$TAP" --draft --title "$cli $ver" --notes "$cli $ver" "${files[@]}" >/dev/null ||
         die "cannot create release $tag"
       view_release "$tag"
       [ "$REL_STATE" = draft ] || die "cannot query release $tag"
@@ -415,8 +436,10 @@ cmd_publish() {
 
   local rd="$TMP/render"
   render_all "$cli" "$ver" "$dist/SHA256SUMS" "$rd"
-  if [ "$(tap_git log -1 --format=%s)" = "$cli $ver" ]; then
-    render_matches_head "$rd" "$cli" || die "tap HEAD is $cli $ver but differs from the render"
+  if render_matches_head "$rd" "$cli"; then
+    :  # an earlier run already pushed the render: go straight to the release edit
+  elif [ "$(tap_git log -1 --format=%s)" = "$cli $ver" ]; then
+    die "tap HEAD is $cli $ver but differs from the render"
   else
     commit_render "$rd" "$cli" "$cli $ver" || die "push failed; release $tag left as draft"
   fi

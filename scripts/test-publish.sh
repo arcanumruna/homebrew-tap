@@ -35,6 +35,7 @@ cat >"$T/fakegh" <<'FAKE'
 # Fake gh. State lives in files under $FAKE_DIR: state (absent|draft|published|error),
 # tagref (none|exists|error), digestmode (normal|wrong|null), createrc, editrc, dist.
 echo "$*" >>"$FAKE_DIR/log"
+echo "$1 $2 $#" >>"$FAKE_DIR/argc"
 rd() { cat "$FAKE_DIR/$1" 2>/dev/null || echo "$2"; }
 dist=$(cat "$FAKE_DIR/dist")
 case "$1 $2" in
@@ -45,6 +46,7 @@ case "$1 $2" in
       error) echo "HTTP 502" >&2; exit 1 ;;
     esac
     mode=$(rd digestmode normal)
+    if [ "$mode" = garbage ]; then echo "not json at all"; exit 0; fi
     draft=false
     [ "$st" = draft ] && draft=true
     printf '{"tagName":"%s","isDraft":%s,"assets":[' "$3" "$draft"
@@ -88,6 +90,8 @@ case "$1 $2" in
       esac
       shift
     done
+    drc=$(rd downloadrc 0)
+    if [ "$drc" != 0 ]; then echo "HTTP 500" >&2; exit "$drc"; fi
     cp "$dist/$pat" "$dir/$pat"
     ;;
   *) echo "fake gh: unexpected $*" >&2; exit 2 ;;
@@ -232,10 +236,11 @@ render_into_tap() {
 LOG_VIEW() { echo "release view $TAG --repo $GHR --json tagName,isDraft,assets"; }
 LOG_API() { echo "api repos/$GHR/git/ref/tags/$TAG"; }
 LOG_EDIT() { echo "release edit $TAG --repo $GHR --draft=false"; }
+DIST_REL=dist
 LOG_CREATE() {
   local f files=""
-  for f in $(ls "$C/dist" | LC_ALL=C sort); do
-    files="$files dist/$f"
+  for f in $(ls "$C/$DIST_REL" | LC_ALL=C sort); do
+    files="$files $DIST_REL/$f"
   done
   echo "release create $TAG --repo $GHR --draft --title $CLI $VER --notes $CLI $VER$files"
 }
@@ -343,6 +348,7 @@ mk_fake draft none normal
 run_pub publish arcanum 0.2.0 dist
 expect_ok
 expect_log "$(LOG_VIEW)
+$(LOG_API)
 $(LOG_EDIT)"
 [ "$(origin_subject)" = "arcanum 0.2.0" ] || bad "origin commit subject"
 check_pushed_render
@@ -474,6 +480,7 @@ before=$(git -C "$C/origin.git" rev-parse main)
 run_pub publish arcanum 0.2.0 dist
 expect_ok
 expect_log "$(LOG_VIEW)
+$(LOG_API)
 $(LOG_EDIT)"
 [ "$(git -C "$C/origin.git" rev-parse main)" = "$before" ] || bad "origin main moved"
 tap_at_origin
@@ -486,10 +493,71 @@ echo '# drift' >>"$C/tap/Formula/arcanum.rb"
 tap_commit "arcanum 0.2.0"
 run_pub publish arcanum 0.2.0 dist
 expect_refusal "tap HEAD is arcanum 0.2.0 but differs from the render"
-expect_log "$(LOG_VIEW)"
+expect_log "$(LOG_VIEW)
+$(LOG_API)"
 end_case
 
 # ------------------------------------------------------------------ rerender
+
+setup resume_after_push_interleaved arcanum
+mk_fake draft none normal
+render_into_tap
+tap_commit "arcanum 0.2.0"
+echo other >"$C/tap/other.txt"
+tap_commit "unrelated change"
+before=$(git -C "$C/origin.git" rev-parse main)
+run_pub publish arcanum 0.2.0 dist
+expect_ok
+expect_log "$(LOG_VIEW)
+$(LOG_API)
+$(LOG_EDIT)"
+[ "$(git -C "$C/origin.git" rev-parse main)" = "$before" ] || bad "origin main moved"
+end_case
+
+setup publish_draft_tag_exists arcanum
+mk_fake draft exists normal
+run_pub publish arcanum 0.2.0 dist
+expect_refusal "tag arcanum-v0.2.0 already exists"
+expect_log "$(LOG_VIEW)
+$(LOG_API)"
+end_case
+
+setup publish_malformed_json arcanum
+mk_fake draft none garbage
+run_pub publish arcanum 0.2.0 dist
+expect_refusal "cannot query release arcanum-v0.2.0"
+expect_log "$(LOG_VIEW)"
+end_case
+
+setup publish_download_fails rune
+mk_fake draft none null
+echo 1 >"$C/fake/downloadrc"
+run_pub publish rune 0.1.7 dist
+expect_refusal "cannot query release rune-v0.1.7"
+[ "$(git -C "$C/origin.git" log -1 --format=%s main)" = init ] || bad "origin main moved"
+end_case
+
+setup publish_dist_dir_with_space arcanum
+mv "$C/dist" "$C/my dist"
+echo "$C/my dist" >"$C/fake/dist"
+DIST_REL="my dist"
+run_pub publish arcanum 0.2.0 "my dist"
+DIST_REL=dist
+expect_ok
+[ "$(grep -c '^release create ' "$C/fake/log")" = 1 ] || bad "release create not called once"
+grep -qxF "release create 16" "$C/fake/argc" || bad "release create argument count"
+grep -qF -- "--notes arcanum 0.2.0 my dist/SHA256SUMS my dist/arcanum-0.2.0-darwin-amd64.tar.gz" "$C/fake/log" || bad "release files line"
+end_case
+
+for who in AUTHOR COMMITTER; do
+  setup "publish_bad_ident_$who" arcanum
+  export "GIT_${who}_EMAIL=someone@example.com"
+  run_pub publish arcanum 0.2.0 dist
+  unset "GIT_${who}_EMAIL"
+  expect_refusal "git user.email must be a users.noreply.github.com address"
+  expect_no_gh
+  end_case
+done
 
 setup rerender_happy arcanum
 mk_fake published none normal
@@ -515,6 +583,13 @@ run_pub rerender rune 0.1.7 dist
 expect_ok
 check_pushed_render
 tap_at_origin
+end_case
+
+setup rerender_draft arcanum
+mk_fake draft none normal
+run_pub rerender arcanum 0.2.0 dist
+expect_refusal "release arcanum-v0.2.0 is still a draft"
+expect_log "$(LOG_VIEW)"
 end_case
 
 setup rerender_absent arcanum

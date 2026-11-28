@@ -5,8 +5,14 @@ class Rune < Formula
   license :cannot_represent
 
   on_macos do
-    url "https://github.com/arcanumruna/homebrew-tap/releases/download/rune-v0.1.7/rune-0.1.7-darwin-amd64.tar.gz"
-    sha256 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    on_arm do
+      url "https://github.com/arcanumruna/homebrew-tap/releases/download/rune-v0.1.7/rune-0.1.7-darwin-amd64.tar.gz"
+      sha256 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    end
+    on_intel do
+      url "https://github.com/arcanumruna/homebrew-tap/releases/download/rune-v0.1.7/rune-0.1.7-darwin-amd64.tar.gz"
+      sha256 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    end
   end
 
   on_linux do

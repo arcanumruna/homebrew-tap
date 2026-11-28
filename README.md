@@ -49,7 +49,7 @@ Every release (`arcanum-v<version>`, `rune-v<version>`) lists its archives
 [Releases](https://github.com/arcanumruna/homebrew-tap/releases). Download the archive and `SHA256SUMS` into one directory and verify:
 
 ```sh
-shasum -a 256 -c SHA256SUMS
+shasum -a 256 -c --ignore-missing SHA256SUMS
 ```
 
 ## Maintainers
