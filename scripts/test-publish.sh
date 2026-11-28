@@ -598,4 +598,120 @@ expect_refusal "release arcanum-v0.2.0 does not exist"
 expect_log "$(LOG_VIEW)"
 end_case
 
+# ------------------------------------------------------------------ commit trailer (PUBLISH_TRAILER)
+
+# commit_body: the message of origin's main commit, after the subject and the blank line.
+commit_body() { git -C "$C/origin.git" cat-file commit main | sed '1,/^$/d'; }
+
+setup trailer_unset arcanum
+run_pub publish arcanum 0.2.0 dist
+expect_ok
+printf 'arcanum 0.2.0\n\n%s\n' "$TRAILER_LINE" >"$C/exp.msg"
+git -C "$C/origin.git" log -1 --format=%B main | sed '${/^$/d;}' >"$C/act.msg"
+diff_files message "$C/exp.msg" "$C/act.msg"
+end_case
+
+setup trailer_empty arcanum
+PUBLISH_TRAILER= run_pub publish arcanum 0.2.0 dist
+expect_ok
+[ "$(commit_body)" = "arcanum 0.2.0" ] || bad "commit message has more than the subject"
+[ "$(git -C "$C/origin.git" cat-file commit main | sed '1,/^$/d' | wc -l | tr -d ' ')" = 1 ] || bad "blank line or trailer left over"
+git -C "$C/origin.git" log -1 --format=%B main | grep -qF "Co-Authored-By" && bad "trailer present"
+check_pushed_render
+end_case
+
+setup trailer_value arcanum
+PUBLISH_TRAILER="Co-Authored-By: Someone <someone@example.com>" run_pub publish arcanum 0.2.0 dist
+expect_ok
+printf 'arcanum 0.2.0\n\nCo-Authored-By: Someone <someone@example.com>\n' >"$C/exp.msg"
+git -C "$C/origin.git" log -1 --format=%B main | sed '${/^$/d;}' >"$C/act.msg"
+diff_files message "$C/exp.msg" "$C/act.msg"
+end_case
+
+# ------------------------------------------------------------------ ci-publish.sh
+
+CIP=$ROOT/scripts/ci-publish.sh
+FAKE_TOKEN=tok-0123456789-fake
+REAL_GIT=$(command -v git)
+
+mkdir -p "$T/stubbin"
+cat >"$T/stubbin/gh" <<'STUB'
+#!/bin/bash
+echo "$*" >>"$CI_LOG/gh.argv"
+if [ "$1 $2" = "api user" ]; then echo "octo-bot 4242"; exit 0; fi
+echo "stub gh: unexpected $*" >&2; exit 2
+STUB
+cat >"$T/stubbin/git" <<STUB
+#!/bin/bash
+echo "\$*" >>"\$CI_LOG/git.argv"
+exec "$REAL_GIT" "\$@"
+STUB
+chmod +x "$T/stubbin/gh" "$T/stubbin/git"
+
+# ci_setup <case>: a fixture tap clone holding ci-publish.sh and a recording stub publish.sh.
+ci_setup() {
+  begin_case "$1"
+  mkdir -p "$C/clone/scripts" "$C/dist" "$C/log"
+  cp "$CIP" "$C/clone/scripts/ci-publish.sh"
+  cat >"$C/clone/scripts/publish.sh" <<'STUB'
+#!/bin/bash
+{
+  echo "args: $*"
+  echo "repo: $PUBLISH_REPO_DIR"
+  if [ "${PUBLISH_TRAILER+set}" = set ] && [ -z "$PUBLISH_TRAILER" ]; then echo "trailer: empty"; else echo "trailer: other"; fi
+  echo "ident: $(git var GIT_AUTHOR_IDENT | sed 's/ [0-9]* [+-][0-9]*$//')"
+  case ${GIT_CONFIG_VALUE_0:-} in "Authorization: Basic "*) echo "header: basic" ;; *) echo "header: none" ;; esac
+  echo "key: ${GIT_CONFIG_KEY_0:-}"
+  echo "origin: $(git -C "$PUBLISH_REPO_DIR" remote get-url origin)"
+} >"$CI_LOG/publish.rec"
+STUB
+  git init -q "$C/clone"
+  git -C "$C/clone" remote add origin "$C/origin-stand-in"
+}
+
+run_ci() { # <env prefix handled by caller> <args...>
+  RC=0
+  (cd "$C" && PATH="$T/stubbin:$PATH" CI_LOG="$C/log" bash "$C/clone/scripts/ci-publish.sh" "$@" >"$C/out" 2>"$C/err") || RC=$?
+}
+
+ci_setup ci_publish_no_token
+GH_TOKEN= run_ci rune 0.1.7 dist
+expect_rc 1
+grep -qx 'ci-publish: GH_TOKEN is not set' "$C/err" || bad "refusal message"
+[ ! -e "$C/log/publish.rec" ] || bad "publish.sh ran without a token"
+[ ! -e "$C/log/gh.argv" ] || bad "gh ran without a token"
+end_case
+
+ci_setup ci_publish_unset_token
+(unset GH_TOKEN; run_ci rune 0.1.7 dist)
+expect_rc 1
+grep -qx 'ci-publish: GH_TOKEN is not set' "$C/err" || bad "refusal message"
+end_case
+
+ci_setup ci_publish_happy
+GH_TOKEN=$FAKE_TOKEN run_ci rune 0.1.7 dist
+expect_ok
+rec=$C/log/publish.rec
+grep -qx "args: publish rune 0.1.7 $C/dist" "$rec" || bad "publish.sh args"
+grep -qx "repo: $C/clone" "$rec" || bad "PUBLISH_REPO_DIR"
+grep -qx 'trailer: empty' "$rec" || bad "PUBLISH_TRAILER must be set and empty"
+grep -qx 'ident: octo-bot <4242+octo-bot@users.noreply.github.com>' "$rec" || bad "identity from gh api user"
+grep -qx 'header: basic' "$rec" || bad "http.extraHeader env"
+grep -qx 'key: http.extraHeader' "$rec" || bad "GIT_CONFIG_KEY_0"
+grep -qx 'origin: https://github.com/arcanumruna/homebrew-tap.git' "$rec" || bad "origin url"
+grep -qx 'api user --jq .login + " " + (.id | tostring)' "$C/log/gh.argv" || bad "gh api user call"
+[ -z "$(git -C "$C/clone" config --local --get-regexp 'user\.|extraheader' || true)" ] || bad "identity or header written to repo config"
+end_case
+
+ci_setup ci_publish_token_not_in_argv
+GH_TOKEN=$FAKE_TOKEN run_ci arcanum 0.2.0 dist
+expect_ok
+b64=$(printf 'x-access-token:%s' "$FAKE_TOKEN" | base64 | tr -d '\n')
+for f in "$C/log/gh.argv" "$C/log/git.argv" "$C/log/publish.rec" "$C/out" "$C/err" "$C/clone/.git/config"; do
+  [ ! -e "$f" ] || { grep -qF -e "$FAKE_TOKEN" -e "$b64" "$f" && bad "token leaked into $(basename "$f")"; }
+done
+[ -s "$C/log/git.argv" ] || bad "git stub was not used"
+end_case
+
+
 exit "$FAILED"
