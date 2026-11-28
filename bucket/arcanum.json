@@ -1,0 +1,12 @@
+{
+    "version": "0.2.0",
+    "description": "Platform CLI for Arcanum: auth, projects, config and services",
+    "homepage": "https://github.com/arcanumruna/homebrew-tap",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/arcanumruna/homebrew-tap/releases/download/arcanum-v0.2.0/arcanum-0.2.0-windows-amd64.zip",
+            "hash": "7702663ffe35e9b467601ecb4afbc06a4457ed50ee3a573021fa8427dfebeaf5"
+        }
+    },
+    "bin": "arcanum.exe"
+}
