@@ -12,6 +12,8 @@ T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+# The trailer cases below need the variable truly unset, whatever the caller exported.
+unset PUBLISH_TRAILER
 
 GHR=arcanumruna/homebrew-tap
 TRAILER_LINE="Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
@@ -596,6 +598,237 @@ setup rerender_absent arcanum
 run_pub rerender arcanum 0.2.0 dist
 expect_refusal "release arcanum-v0.2.0 does not exist"
 expect_log "$(LOG_VIEW)"
+end_case
+
+# ------------------------------------------------------------------ commit trailer (PUBLISH_TRAILER)
+
+# commit_body: the message of origin's main commit, after the subject and the blank line.
+commit_body() { git -C "$C/origin.git" cat-file commit main | sed '1,/^$/d'; }
+
+setup trailer_unset arcanum
+run_pub publish arcanum 0.2.0 dist
+expect_ok
+printf 'arcanum 0.2.0\n\n%s\n' "$TRAILER_LINE" >"$C/exp.msg"
+git -C "$C/origin.git" log -1 --format=%B main | sed '${/^$/d;}' >"$C/act.msg"
+diff_files message "$C/exp.msg" "$C/act.msg"
+end_case
+
+setup trailer_empty arcanum
+PUBLISH_TRAILER= run_pub publish arcanum 0.2.0 dist
+expect_ok
+[ "$(commit_body)" = "arcanum 0.2.0" ] || bad "commit message has more than the subject"
+[ "$(git -C "$C/origin.git" cat-file commit main | sed '1,/^$/d' | wc -l | tr -d ' ')" = 1 ] || bad "blank line or trailer left over"
+git -C "$C/origin.git" log -1 --format=%B main | grep -qF "Co-Authored-By" && bad "trailer present"
+check_pushed_render
+end_case
+
+setup trailer_value arcanum
+PUBLISH_TRAILER="Co-Authored-By: Someone <someone@example.com>" run_pub publish arcanum 0.2.0 dist
+expect_ok
+printf 'arcanum 0.2.0\n\nCo-Authored-By: Someone <someone@example.com>\n' >"$C/exp.msg"
+git -C "$C/origin.git" log -1 --format=%B main | sed '${/^$/d;}' >"$C/act.msg"
+diff_files message "$C/exp.msg" "$C/act.msg"
+end_case
+
+# ------------------------------------------------------------------ ci-publish.sh
+
+CIP=$ROOT/scripts/ci-publish.sh
+FAKE_TOKEN=tok-0123456789-fake
+REAL_GIT=$(command -v git)
+
+mkdir -p "$T/stubbin"
+cat >"$T/stubbin/gh" <<'STUB'
+#!/bin/bash
+echo "$*" >>"$CI_LOG/gh.argv"
+if [ "$1 $2" = "api user" ]; then echo "octo-bot 4242"; exit 0; fi
+echo "stub gh: unexpected $*" >&2; exit 2
+STUB
+cat >"$T/stubbin/git" <<STUB
+#!/bin/bash
+echo "\$*" >>"\$CI_LOG/git.argv"
+exec "$REAL_GIT" "\$@"
+STUB
+chmod +x "$T/stubbin/gh" "$T/stubbin/git"
+
+# ci_setup <case>: a fixture tap clone holding ci-publish.sh and a recording stub publish.sh.
+ci_setup() {
+  begin_case "$1"
+  mkdir -p "$C/clone/scripts" "$C/dist" "$C/log"
+  cp "$CIP" "$C/clone/scripts/ci-publish.sh"
+  cp "$ROOT/scripts/ensure-gh.sh" "$C/clone/scripts/ensure-gh.sh"
+  cat >"$C/clone/scripts/publish.sh" <<'STUB'
+#!/bin/bash
+{
+  echo "args: $*"
+  echo "repo: $PUBLISH_REPO_DIR"
+  if [ "${PUBLISH_TRAILER+set}" = set ] && [ -z "$PUBLISH_TRAILER" ]; then echo "trailer: empty"; else echo "trailer: other"; fi
+  echo "ident: $(git var GIT_AUTHOR_IDENT | sed 's/ [0-9]* [+-][0-9]*$//')"
+  case ${GIT_CONFIG_VALUE_0:-} in "Authorization: Basic "*) echo "header: basic" ;; *) echo "header: none" ;; esac
+  echo "key: ${GIT_CONFIG_KEY_0:-}"
+  echo "origin: $(git -C "$PUBLISH_REPO_DIR" remote get-url origin)"
+} >"$CI_LOG/publish.rec"
+STUB
+  git init -q "$C/clone"
+  git -C "$C/clone" remote add origin "$C/origin-stand-in"
+}
+
+run_ci() { # <env prefix handled by caller> <args...>
+  RC=0
+  (cd "$C" && PATH="$T/stubbin:$PATH" CI_LOG="$C/log" bash "$C/clone/scripts/ci-publish.sh" "$@" >"$C/out" 2>"$C/err") || RC=$?
+}
+
+ci_setup ci_publish_no_token
+GH_TOKEN= run_ci rune 0.1.7 dist
+expect_rc 1
+grep -qx 'ci-publish: GH_TOKEN is not set' "$C/err" || bad "refusal message"
+[ ! -e "$C/log/publish.rec" ] || bad "publish.sh ran without a token"
+[ ! -e "$C/log/gh.argv" ] || bad "gh ran without a token"
+end_case
+
+ci_setup ci_publish_unset_token
+(unset GH_TOKEN; run_ci rune 0.1.7 dist)
+expect_rc 1
+grep -qx 'ci-publish: GH_TOKEN is not set' "$C/err" || bad "refusal message"
+end_case
+
+ci_setup ci_publish_happy
+GH_TOKEN=$FAKE_TOKEN run_ci rune 0.1.7 dist
+expect_ok
+rec=$C/log/publish.rec
+grep -qx "args: publish rune 0.1.7 $C/dist" "$rec" || bad "publish.sh args"
+grep -qx "repo: $C/clone" "$rec" || bad "PUBLISH_REPO_DIR"
+grep -qx 'trailer: empty' "$rec" || bad "PUBLISH_TRAILER must be set and empty"
+grep -qx 'ident: octo-bot <4242+octo-bot@users.noreply.github.com>' "$rec" || bad "identity from gh api user"
+grep -qx 'header: basic' "$rec" || bad "http.extraHeader env"
+grep -qx 'key: http.https://github.com/.extraHeader' "$rec" || bad "GIT_CONFIG_KEY_0"
+grep -qx 'origin: https://github.com/arcanumruna/homebrew-tap.git' "$rec" || bad "origin url"
+grep -qx 'api user --jq .login + " " + (.id | tostring)' "$C/log/gh.argv" || bad "gh api user call"
+[ -z "$(git -C "$C/clone" config --local --get-regexp 'user\.|extraheader' || true)" ] || bad "identity or header written to repo config"
+end_case
+
+ci_setup ci_publish_token_not_in_argv
+GH_TOKEN=$FAKE_TOKEN run_ci arcanum 0.2.0 dist
+expect_ok
+b64=$(printf 'x-access-token:%s' "$FAKE_TOKEN" | base64 | tr -d '\n')
+for f in "$C/log/gh.argv" "$C/log/git.argv" "$C/log/publish.rec" "$C/out" "$C/err" "$C/clone/.git/config"; do
+  [ ! -e "$f" ] || { grep -qF -e "$FAKE_TOKEN" -e "$b64" "$f" && bad "token leaked into $(basename "$f")"; }
+done
+[ -s "$C/log/git.argv" ] || bad "git stub was not used"
+end_case
+
+ci_setup ci_publish_xtrace
+GH_TOKEN=$FAKE_TOKEN
+export GH_TOKEN
+RC=0
+(cd "$C" && PATH="$T/stubbin:$PATH" CI_LOG="$C/log" bash -x "$C/clone/scripts/ci-publish.sh" arcanum 0.2.0 dist >"$C/out" 2>"$C/err") || RC=$?
+unset GH_TOKEN
+expect_rc 0
+b64=$(printf 'x-access-token:%s' "$FAKE_TOKEN" | base64 | tr -d '\n')
+grep -qF -e "$FAKE_TOKEN" -e "$b64" "$C/err" "$C/out" && bad "token printed under bash -x"
+[ -s "$C/log/publish.rec" ] || bad "publish.sh did not run under bash -x"
+end_case
+
+# ------------------------------------------------------------------ ensure-gh.sh
+
+EG=$ROOT/scripts/ensure-gh.sh
+
+begin_case ensure_gh_present
+mkdir -p "$C/bin"
+PATH="$T/stubbin:$PATH" bash "$EG" "$C/bin" >"$C/out" 2>"$C/err" || bad "failed with gh on PATH"
+[ -z "$(ls -A "$C/bin")" ] || bad "installed gh although one is on PATH"
+end_case
+
+begin_case ensure_gh_usage
+RC=0
+bash "$EG" >"$C/out" 2>"$C/err" || RC=$?
+expect_rc 1
+grep -qx 'ensure-gh: usage: ensure-gh.sh <bin-dir>' "$C/err" || bad "usage message"
+end_case
+
+if [ "$(uname -s)-$(uname -m)" != Linux-x86_64 ]; then
+  begin_case ensure_gh_platform
+  mkdir -p "$C/empty"
+  for t in bash uname dirname mktemp rm; do ln -s "$(command -v $t)" "$C/empty/$t"; done
+  RC=0
+  PATH="$C/empty" "$C/empty/bash" "$EG" "$C/bin" >"$C/out" 2>"$C/err" || RC=$?
+  expect_rc 1
+  grep -qx 'ensure-gh: gh is missing and can only be installed on linux amd64' "$C/err" || bad "platform refusal"
+  end_case
+fi
+
+begin_case ensure_gh_pin
+grep -Eq '^GH_SHA256=[0-9a-f]{64}$' "$EG" || bad "gh sha256 pin missing"
+grep -Eq '^GH_VERSION=[0-9]+\.[0-9]+\.[0-9]+$' "$EG" || bad "gh version pin missing"
+end_case
+
+
+# The download is checked against the pin: a tarball that does not match leaves <bin-dir> empty.
+begin_case ensure_gh_checksum_mismatch
+mkdir -p "$C/base/v2.106.0" "$C/bin" "$C/pkg/gh_2.106.0_linux_amd64/bin" "$C/empty"
+printf '#!/bin/sh\necho evil\n' >"$C/pkg/gh_2.106.0_linux_amd64/bin/gh"
+tar -czf "$C/base/v2.106.0/gh_2.106.0_linux_amd64.tar.gz" -C "$C/pkg" gh_2.106.0_linux_amd64
+for t in bash uname dirname mktemp rm curl tar sha256sum shasum mkdir cp cat printf; do
+  p=$(command -v $t 2>/dev/null || true); [ -z "$p" ] || ln -s "$p" "$C/empty/$t"
+done
+RC=0
+PATH="$C/empty" ENSURE_GH_PLATFORM=Linux-x86_64 ENSURE_GH_BASE="file://$C/base" "$C/empty/bash" "$EG" "$C/bin" >"$C/out" 2>"$C/err" || RC=$?
+expect_rc 1
+grep -qx 'ensure-gh: gh 2.106.0 checksum mismatch' "$C/err" || bad "mismatch message: $(cat "$C/err")"
+[ -z "$(ls -A "$C/bin")" ] || bad "installed a gh that failed the checksum"
+end_case
+
+begin_case ensure_gh_download_fails
+mkdir -p "$C/bin" "$C/empty"
+for t in bash uname dirname mktemp rm curl tar sha256sum shasum mkdir cp cat printf; do
+  p=$(command -v $t 2>/dev/null || true); [ -z "$p" ] || ln -s "$p" "$C/empty/$t"
+done
+RC=0
+PATH="$C/empty" ENSURE_GH_PLATFORM=Linux-x86_64 ENSURE_GH_BASE="file://$C/nothing" "$C/empty/bash" "$EG" "$C/bin" >"$C/out" 2>"$C/err" || RC=$?
+expect_rc 1
+grep -qx 'ensure-gh: cannot download gh 2.106.0' "$C/err" || bad "download message: $(cat "$C/err")"
+[ -z "$(ls -A "$C/bin")" ] || bad "bin dir not empty"
+end_case
+
+# ------------------------------------------------------------------ publish: origin moved between check and push
+
+# race_hook <case> <path> <content>: a pre-push hook that, once, pushes another commit to origin from a second clone.
+race_hook() {
+  mkdir -p "$C/tap/.git/hooks"
+  cat >"$C/tap/.git/hooks/pre-push" <<HOOK
+#!/bin/bash
+[ ! -e "$C/raced" ] || exit 0
+touch "$C/raced"
+(
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+  git clone -q "$C/origin.git" "$C/other" &&
+  mkdir -p "\$(dirname "$C/other/$2")" && printf '%s\n' '$3' >"$C/other/$2" &&
+  git -C "$C/other" add -A &&
+  git -C "$C/other" -c user.name=o -c user.email=o@example.com commit -q -m other &&
+  git -C "$C/other" push -q origin main
+) >/dev/null 2>&1
+exit 0
+HOOK
+  chmod +x "$C/tap/.git/hooks/pre-push"
+}
+
+setup race_other_paths arcanum
+race_hook race_other_paths docs/other.txt hello
+run_pub publish arcanum 0.2.0 dist
+expect_ok
+[ -e "$C/raced" ] || bad "the race did not happen"
+[ "$(origin_subject)" = "arcanum 0.2.0" ] || bad "our commit is not on top of origin main"
+git -C "$C/origin.git" cat-file -e main:docs/other.txt || bad "the other commit was lost"
+check_pushed_render
+[ "$(tail -n 1 "$C/fake/log")" = "$(LOG_EDIT)" ] || bad "release not published after the retry"
+tap_at_origin
+end_case
+
+setup race_same_paths arcanum
+race_hook race_same_paths Formula/arcanum.rb '# someone else'
+run_pub publish arcanum 0.2.0 dist
+expect_refusal "push failed; release arcanum-v0.2.0 left as draft"
+tap_at_origin
+grep -q "release edit" "$C/fake/log" && bad "published the release although the push failed"
 end_case
 
 exit "$FAILED"

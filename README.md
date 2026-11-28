@@ -59,3 +59,16 @@ shasum -a 256 -c --ignore-missing SHA256SUMS
 then commits and pushes them. `scripts/publish.sh rerender <arcanum|rune> <version> <dist-dir>` regenerates
 the files of an already published release without touching it. A published release is never overwritten.
 `scripts/test-publish.sh` runs the tests (no network).
+
+CI publishing: the CLI release pipelines (Woodpecker) clone this repository and run
+`scripts/ci-publish.sh <arcanum|rune> <version> <dist-dir>` with the release token (Woodpecker global secret `release_token`, contents write on this repo) in `GH_TOKEN`. It installs a pinned
+`gh` if missing, takes the commit identity from the token's user, authenticates git through environment only (the header is scoped to github.com), and
+calls `publish.sh publish` with `PUBLISH_TRAILER` empty (no commit trailer). `PUBLISH_TRAILER` unset keeps the
+default trailer; any other value is written as the trailer line.
+
+If another release pushes to `main` between the check and the push (the arcanum and rune pipelines may run at the
+same time), `publish.sh` replays its one commit on top of the new `main` and pushes once more, but only if the managed
+files still render exactly as intended. Otherwise it leaves the release as a draft and a rerun resumes it.
+
+Releases named `rune-cli-vX.Y.Z` are drafts made by the rune CLI release process to stage the macOS archive; they are
+not published by `publish.sh` (which uses `rune-vX.Y.Z`) and are deleted by the pipeline after a successful publish.
