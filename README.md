@@ -36,9 +36,9 @@ Requirements:
 Not yet tested on Windows.
 
 ```powershell
-scoop bucket add arcanumruna https://github.com/arcanumruna/homebrew-tap
-scoop install arcanum
-scoop install rune
+scoop bucket add arcanum https://github.com/arcanumruna/homebrew-tap
+scoop install arcanum/arcanum
+scoop install arcanum/rune
 ```
 
 ## Manual download
