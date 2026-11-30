@@ -6,7 +6,7 @@ release assets of this repository.
 | Tool | What it is | Platforms |
 |---|---|---|
 | `arcanum` | Platform CLI for Arcanum: auth, projects, config and services | macOS, Linux, Windows (Scoop) |
-| `rune` | Command-line client for Rune: QL console, schemas, catalog and security | macOS, Linux |
+| `rune` | Command-line client for Rune: QL console, schemas, catalog and security | macOS, Linux, Windows (Scoop) |
 
 ## Install (macOS and Linux)
 
@@ -36,11 +36,10 @@ Requirements:
 Not yet tested on Windows.
 
 ```powershell
-scoop bucket add arcanum https://github.com/arcanumruna/homebrew-tap
-scoop install arcanum/arcanum
+scoop bucket add arcanumruna https://github.com/arcanumruna/homebrew-tap
+scoop install arcanum
+scoop install rune
 ```
-
-Windows and `rune`: use WSL2 (Ubuntu 22.04 or later) and the Linux install inside it.
 
 ## Manual download
 
