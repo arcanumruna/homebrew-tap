@@ -7,6 +7,7 @@
 # Environment: GH_TOKEN, the tap token (contents write on arcanumruna/homebrew-tap). Required, never printed,
 # never put in argv, a remote URL or a file: gh reads it from the environment, git gets it through the
 # GIT_CONFIG_* http.extraHeader env.
+# PUBLISH_NOTES_FILE (optional): absolute path of the release notes (markdown); unset gives "<cli> <version>".
 # Exit 0 on success; 1 on a refusal, with one stderr line "ci-publish: <reason>".
 set -euo pipefail
 # Tracing off: under `bash -x` the token would be printed by the first command that expands it.
