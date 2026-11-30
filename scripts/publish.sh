@@ -16,6 +16,8 @@ GIT=${PUBLISH_GIT:-git}
 REPO_DIR=${PUBLISH_REPO_DIR:-$(cd "$(dirname "$0")/.." && pwd)}
 TAP=arcanumruna/homebrew-tap
 HOMEPAGE=https://github.com/$TAP
+# PUBLISH_NOTES_FILE: the release notes (markdown) for publish; unset writes just "<cli> <version>".
+NOTES_FILE=${PUBLISH_NOTES_FILE:-}
 # PUBLISH_TRAILER: unset keeps this default; set but empty writes no trailer; else that line.
 TRAILER=${PUBLISH_TRAILER-"Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"}
 ALLOWLIST_PATH=audit_exceptions/mismatched_binary_allowlist.json
@@ -426,6 +428,11 @@ cmd_publish() {
   check_cli "$cli"
   check_version "$ver"
   check_dist "$dist" "$cli" "$ver"
+  local notes=(--notes "$cli $ver")
+  if [ -n "$NOTES_FILE" ]; then
+    [ -f "$NOTES_FILE" ] && [ -s "$NOTES_FILE" ] || die "notes file $NOTES_FILE is missing or empty"
+    notes=(--notes-file "$NOTES_FILE")
+  fi
   check_tap
   local tag="$cli-v$ver" rc f
   view_release "$tag"
@@ -441,7 +448,7 @@ cmd_publish() {
       while IFS= read -r f; do
         files+=("$dist/$f")
       done < <(ls "$dist" | LC_ALL=C sort)
-      "$GH" release create "$tag" --repo "$TAP" --draft --title "$cli $ver" --notes "$cli $ver" "${files[@]}" >/dev/null ||
+      "$GH" release create "$tag" --repo "$TAP" --draft --title "$cli $ver" "${notes[@]}" "${files[@]}" >/dev/null ||
         die "cannot create release $tag"
       view_release "$tag"
       [ "$REL_STATE" = draft ] || die "cannot query release $tag"

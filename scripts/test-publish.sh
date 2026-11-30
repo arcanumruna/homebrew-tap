@@ -551,6 +551,27 @@ grep -qxF "release create 16" "$C/fake/argc" || bad "release create argument cou
 grep -qF -- "--notes arcanum 0.2.0 my dist/SHA256SUMS my dist/arcanum-0.2.0-darwin-amd64.tar.gz" "$C/fake/log" || bad "release files line"
 end_case
 
+setup publish_notes_file_Regression arcanum
+printf '## Changes\n- one\n' >"$C/notes.md"
+PUBLISH_NOTES_FILE="$C/notes.md" run_pub publish arcanum 0.2.0 dist
+expect_ok
+grep -qF -- "--draft --title arcanum 0.2.0 --notes-file $C/notes.md dist/SHA256SUMS" "$C/fake/log" || bad "release create did not get the notes file"
+grep -qF -- "--notes arcanum" "$C/fake/log" && bad "default notes used although a notes file was given"
+end_case
+
+setup publish_notes_file_missing arcanum
+PUBLISH_NOTES_FILE="$C/nope.md" run_pub publish arcanum 0.2.0 dist
+expect_refusal "notes file $C/nope.md is missing or empty"
+expect_no_gh
+end_case
+
+setup publish_notes_file_empty arcanum
+: >"$C/empty.md"
+PUBLISH_NOTES_FILE="$C/empty.md" run_pub publish arcanum 0.2.0 dist
+expect_refusal "notes file $C/empty.md is missing or empty"
+expect_no_gh
+end_case
+
 for who in AUTHOR COMMITTER; do
   setup "publish_bad_ident_$who" arcanum
   export "GIT_${who}_EMAIL=someone@example.com"
