@@ -1,28 +1,28 @@
 class Rune < Formula
   desc "Command-line client for Rune: QL console, schemas, catalog and security"
   homepage "https://github.com/arcanumruna/homebrew-tap"
-  version "0.1.7"
+  version "0.1.8"
   license :cannot_represent
 
   on_macos do
     on_arm do
-      url "https://github.com/arcanumruna/homebrew-tap/releases/download/rune-v0.1.7/rune-0.1.7-darwin-amd64.tar.gz"
-      sha256 "146151e9b4706d6644856e296bb8b02856887b89170ee399fc18ea226ad74a56"
+      url "https://github.com/arcanumruna/homebrew-tap/releases/download/rune-v0.1.8/rune-0.1.8-darwin-amd64.tar.gz"
+      sha256 "e13ebca99b5290746bc119c0081f201eb0586700db3959fd409fefc52673caf5"
     end
     on_intel do
-      url "https://github.com/arcanumruna/homebrew-tap/releases/download/rune-v0.1.7/rune-0.1.7-darwin-amd64.tar.gz"
-      sha256 "146151e9b4706d6644856e296bb8b02856887b89170ee399fc18ea226ad74a56"
+      url "https://github.com/arcanumruna/homebrew-tap/releases/download/rune-v0.1.8/rune-0.1.8-darwin-amd64.tar.gz"
+      sha256 "e13ebca99b5290746bc119c0081f201eb0586700db3959fd409fefc52673caf5"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/arcanumruna/homebrew-tap/releases/download/rune-v0.1.7/rune-0.1.7-linux-arm64.tar.gz"
-      sha256 "b2d066c89c709a1ce064b45999cfb52590ede22fcd9e7e7b62d6b91804a06b39"
+      url "https://github.com/arcanumruna/homebrew-tap/releases/download/rune-v0.1.8/rune-0.1.8-linux-arm64.tar.gz"
+      sha256 "6e9a031266400fca3a1d7d248b0468f0f615c8b83cea8e4a58a6df28974b91b7"
     end
     on_intel do
-      url "https://github.com/arcanumruna/homebrew-tap/releases/download/rune-v0.1.7/rune-0.1.7-linux-amd64.tar.gz"
-      sha256 "0433324f7241d2a05238d51e36b1249e6a0c1752fd0098c41884b6ff1d094f3f"
+      url "https://github.com/arcanumruna/homebrew-tap/releases/download/rune-v0.1.8/rune-0.1.8-linux-amd64.tar.gz"
+      sha256 "3d93d0df64bcb98d26d787184746e475208e67846eb6aea4c44bec11067e26d1"
     end
   end
 
