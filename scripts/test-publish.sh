@@ -18,8 +18,8 @@ unset PUBLISH_TRAILER
 GHR=arcanumruna/homebrew-tap
 TRAILER_LINE="Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ARC_ASSETS="arcanum-0.2.0-darwin-amd64.tar.gz arcanum-0.2.0-darwin-arm64.tar.gz arcanum-0.2.0-linux-amd64.tar.gz arcanum-0.2.0-linux-arm64.tar.gz arcanum-0.2.0-windows-amd64.zip"
-RUNE_ASSETS="rune-0.1.7-darwin-amd64.tar.gz rune-0.1.7-darwin-arm64.tar.gz rune-0.1.7-linux-amd64.tar.gz rune-0.1.7-linux-arm64.tar.gz"
-RUNE_X86_ASSETS="rune-0.1.7-darwin-amd64.tar.gz rune-0.1.7-linux-amd64.tar.gz rune-0.1.7-linux-arm64.tar.gz"
+RUNE_ASSETS="rune-0.1.7-darwin-amd64.tar.gz rune-0.1.7-darwin-arm64.tar.gz rune-0.1.7-linux-amd64.tar.gz rune-0.1.7-linux-arm64.tar.gz rune-0.1.7-windows-amd64.zip"
+RUNE_X86_ASSETS="rune-0.1.7-darwin-amd64.tar.gz rune-0.1.7-linux-amd64.tar.gz rune-0.1.7-linux-arm64.tar.gz rune-0.1.7-windows-amd64.zip"
 
 FAILED=0
 CF=0
@@ -225,10 +225,9 @@ setup() {
 render_into_tap() {
   mkdir -p "$C/tap/Formula"
   bash "$PUB" render formula "$CLI" "$VER" "$C/dist/SHA256SUMS" >"$C/tap/Formula/$CLI.rb"
-  if [ "$CLI" = arcanum ]; then
-    mkdir -p "$C/tap/bucket"
-    bash "$PUB" render scoop arcanum "$VER" "$C/dist/SHA256SUMS" >"$C/tap/bucket/arcanum.json"
-  else
+  mkdir -p "$C/tap/bucket"
+  bash "$PUB" render scoop "$CLI" "$VER" "$C/dist/SHA256SUMS" >"$C/tap/bucket/$CLI.json"
+  if [ "$CLI" = rune ]; then
     mkdir -p "$C/tap/audit_exceptions"
     bash "$PUB" render allowlist rune "$VER" "$C/dist/SHA256SUMS" >"$C/tap/audit_exceptions/mismatched_binary_allowlist.json"
     [ -s "$C/tap/audit_exceptions/mismatched_binary_allowlist.json" ] || rm -rf "$C/tap/audit_exceptions"
@@ -261,11 +260,9 @@ check_pushed_render() {
   bash "$PUB" render formula "$CLI" "$VER" "$C/dist/SHA256SUMS" >"$C/exp.rb"
   origin_show "Formula/$CLI.rb" >"$C/act.rb"
   diff_files "Formula/$CLI.rb" "$C/exp.rb" "$C/act.rb"
-  if [ "$CLI" = arcanum ]; then
-    bash "$PUB" render scoop arcanum "$VER" "$C/dist/SHA256SUMS" >"$C/exp.json"
-    origin_show bucket/arcanum.json >"$C/act.json"
-    diff_files bucket/arcanum.json "$C/exp.json" "$C/act.json"
-  fi
+  bash "$PUB" render scoop "$CLI" "$VER" "$C/dist/SHA256SUMS" >"$C/exp.json"
+  origin_show "bucket/$CLI.json" >"$C/act.json"
+  diff_files "bucket/$CLI.json" "$C/exp.json" "$C/act.json"
   if [ "$CLI" = rune ]; then
     bash "$PUB" render allowlist rune "$VER" "$C/dist/SHA256SUMS" >"$C/exp.al"
     if [ -s "$C/exp.al" ]; then
@@ -293,6 +290,8 @@ case_render render_arcanum arcanum.rb formula arcanum 0.2.0 "$TD/arcanum-SHA256S
 case_render render_rune rune.rb formula rune 0.1.7 "$TD/rune-SHA256SUMS"
 case_render render_rune_x86only rune-x86only.rb formula rune 0.1.7 "$TD/rune-x86only-SHA256SUMS"
 case_render render_scoop arcanum.json scoop arcanum 0.2.0 "$TD/arcanum-SHA256SUMS"
+case_render render_scoop_rune rune.json scoop rune 0.1.7 "$TD/rune-SHA256SUMS"
+case_render render_scoop_rune_x86only rune.json scoop rune 0.1.7 "$TD/rune-x86only-SHA256SUMS"
 case_render render_allowlist_x86only mismatched_binary_allowlist.json allowlist rune 0.1.7 "$TD/rune-x86only-SHA256SUMS"
 
 begin_case render_allowlist_arm
@@ -305,6 +304,12 @@ begin_case render_missing_asset
 grep -v 'arcanum-0.2.0-linux-arm64.tar.gz' "$TD/arcanum-SHA256SUMS" >"$C/sums"
 run_pub render formula arcanum 0.2.0 sums
 expect_refusal "missing arcanum-0.2.0-linux-arm64.tar.gz"
+end_case
+
+begin_case render_rune_missing_windows
+grep -v 'rune-0.1.7-windows-amd64.zip' "$TD/rune-SHA256SUMS" >"$C/sums"
+run_pub render formula rune 0.1.7 sums
+expect_refusal "missing rune-0.1.7-windows-amd64.zip"
 end_case
 
 for v in v0.2.0 0.2 0.2.0-rc1; do
@@ -361,7 +366,7 @@ setup publish_resume_null_digest rune
 mk_fake draft none null
 run_pub publish rune 0.1.7 dist
 expect_ok
-[ "$(grep -c '^release download ' "$C/fake/log")" = 5 ] || bad "expected 5 asset downloads"
+[ "$(grep -c '^release download ' "$C/fake/log")" = 6 ] || bad "expected 6 asset downloads"
 [ "$(grep -c '^release create ' "$C/fake/log" || true)" = 0 ] || bad "release create called"
 [ "$(tail -n 1 "$C/fake/log")" = "$(LOG_EDIT)" ] || bad "release edit not last"
 check_pushed_render

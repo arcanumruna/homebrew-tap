@@ -2,7 +2,7 @@
 # Publish a CLI release to this tap and regenerate its formula (and Scoop manifest).
 #
 #   publish.sh render formula <arcanum|rune> <version> <SHA256SUMS>
-#   publish.sh render scoop arcanum <version> <SHA256SUMS>
+#   publish.sh render scoop <arcanum|rune> <version> <SHA256SUMS>
 #   publish.sh render allowlist rune <version> <SHA256SUMS>
 #   publish.sh publish  <arcanum|rune> <version> <dist-dir>
 #   publish.sh rerender <arcanum|rune> <version> <dist-dir>
@@ -67,6 +67,7 @@ require_assets() {
       for p in darwin-amd64 linux-amd64 linux-arm64; do
         need_asset "$sums" "$cli-$ver-$p.tar.gz"
       done
+      need_asset "$sums" "$cli-$ver-windows-amd64.zip"
       ;;
   esac
 }
@@ -190,14 +191,17 @@ EOF
 
 render_scoop() {
   local cli=$1 ver=$2 sums=$3
-  [ "$cli" = arcanum ] || die "scoop manifest is for arcanum only"
   local base="$HOMEPAGE/releases/download/$cli-v$ver"
-  local h
+  local h desc
+  case $cli in
+    arcanum) desc="Platform CLI for Arcanum: auth, projects, config and services" ;;
+    rune) desc="Rune CLI: Rune QL, catalog and namespace tools" ;;
+  esac
   h=$(sha_of "$sums" "$cli-$ver-windows-amd64.zip")
   cat <<EOF
 {
     "version": "$ver",
-    "description": "Platform CLI for Arcanum: auth, projects, config and services",
+    "description": "$desc",
     "homepage": "$HOMEPAGE",
     "architecture": {
         "64bit": {
@@ -205,7 +209,7 @@ render_scoop() {
             "hash": "$h"
         }
     },
-    "bin": "arcanum.exe"
+    "bin": "$cli.exe"
 }
 EOF
 }
@@ -240,10 +244,9 @@ render_all() {
   local cli=$1 ver=$2 sums=$3 out=$4
   mkdir -p "$out/Formula"
   render_formula "$cli" "$ver" "$sums" >"$out/Formula/$cli.rb"
-  if [ "$cli" = arcanum ]; then
-    mkdir -p "$out/bucket"
-    render_scoop "$cli" "$ver" "$sums" >"$out/bucket/arcanum.json"
-  else
+  mkdir -p "$out/bucket"
+  render_scoop "$cli" "$ver" "$sums" >"$out/bucket/$cli.json"
+  if [ "$cli" = rune ]; then
     local al
     al=$(render_allowlist "$cli" "$ver" "$sums")
     if [ -n "$al" ]; then
@@ -257,7 +260,7 @@ managed_paths() {
   if [ "$1" = arcanum ]; then
     echo "Formula/arcanum.rb bucket/arcanum.json"
   else
-    echo "Formula/rune.rb $ALLOWLIST_PATH"
+    echo "Formula/rune.rb bucket/rune.json $ALLOWLIST_PATH"
   fi
 }
 
