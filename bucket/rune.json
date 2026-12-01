@@ -1,0 +1,12 @@
+{
+    "version": "0.1.11",
+    "description": "Rune CLI: Rune QL, catalog and namespace tools",
+    "homepage": "https://github.com/arcanumruna/homebrew-tap",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/arcanumruna/homebrew-tap/releases/download/rune-v0.1.11/rune-0.1.11-windows-amd64.zip",
+            "hash": "8ff6e4ab4fded1d11dac9ab2164a5fc651241729ae02622856c370a4a30ee3a0"
+        }
+    },
+    "bin": "rune.exe"
+}
