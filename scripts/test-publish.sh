@@ -345,6 +345,19 @@ case_publish_happy publish_happy_rune rune
 
 # ------------------------------------------------------------------ publish: release/tag states
 
+# #1121: a rune release without the macOS arm64 archive is refused before anything is created: no gh call at all (so no
+# release, no tag lookup), no commit, the tap still at origin's main
+setup publish_rune_missing_darwin_arm64 rune
+rm "$C/dist/rune-0.1.7-darwin-arm64.tar.gz"
+(cd "$C/dist" && grep -v 'rune-0.1.7-darwin-arm64.tar.gz' SHA256SUMS >S && mv S SHA256SUMS)
+head_before=$(git -C "$C/origin.git" rev-parse main)
+run_pub publish rune 0.1.7 dist
+expect_refusal "missing rune-0.1.7-darwin-arm64.tar.gz"
+expect_no_gh
+[ "$(git -C "$C/origin.git" rev-parse main)" = "$head_before" ] || bad "origin main moved"
+tap_at_origin
+end_case
+
 setup publish_existing_release arcanum
 mk_fake published none normal
 run_pub publish arcanum 0.2.0 dist
