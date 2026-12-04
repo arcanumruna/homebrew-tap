@@ -19,7 +19,6 @@ GHR=arcanumruna/homebrew-tap
 TRAILER_LINE="Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ARC_ASSETS="arcanum-0.2.0-darwin-amd64.tar.gz arcanum-0.2.0-darwin-arm64.tar.gz arcanum-0.2.0-linux-amd64.tar.gz arcanum-0.2.0-linux-arm64.tar.gz arcanum-0.2.0-windows-amd64.zip"
 RUNE_ASSETS="rune-0.1.7-darwin-amd64.tar.gz rune-0.1.7-darwin-arm64.tar.gz rune-0.1.7-linux-amd64.tar.gz rune-0.1.7-linux-arm64.tar.gz rune-0.1.7-windows-amd64.zip"
-RUNE_X86_ASSETS="rune-0.1.7-darwin-amd64.tar.gz rune-0.1.7-linux-amd64.tar.gz rune-0.1.7-linux-arm64.tar.gz rune-0.1.7-windows-amd64.zip"
 
 FAILED=0
 CF=0
@@ -207,13 +206,12 @@ mk_fake() {
   echo "$C/dist" >"$C/fake/dist"
 }
 
-# setup <case> <arcanum|rune|rune-x86only>
+# setup <case> <arcanum|rune>
 setup() {
   begin_case "$1"
   case $2 in
     arcanum) CLI=arcanum VER=0.2.0 ASSETS=$ARC_ASSETS ;;
     rune) CLI=rune VER=0.1.7 ASSETS=$RUNE_ASSETS ;;
-    rune-x86only) CLI=rune VER=0.1.7 ASSETS=$RUNE_X86_ASSETS ;;
   esac
   TAG=$CLI-v$VER
   mk_tap
@@ -288,11 +286,16 @@ case_render() { # <case> <golden> <render args...>
 
 case_render render_arcanum arcanum.rb formula arcanum 0.2.0 "$TD/arcanum-SHA256SUMS"
 case_render render_rune rune.rb formula rune 0.1.7 "$TD/rune-SHA256SUMS"
-case_render render_rune_x86only rune-x86only.rb formula rune 0.1.7 "$TD/rune-x86only-SHA256SUMS"
 case_render render_scoop arcanum.json scoop arcanum 0.2.0 "$TD/arcanum-SHA256SUMS"
 case_render render_scoop_rune rune.json scoop rune 0.1.7 "$TD/rune-SHA256SUMS"
-case_render render_scoop_rune_x86only rune.json scoop rune 0.1.7 "$TD/rune-x86only-SHA256SUMS"
-case_render render_allowlist_x86only mismatched_binary_allowlist.json allowlist rune 0.1.7 "$TD/rune-x86only-SHA256SUMS"
+
+# #1121: a rune release without the macOS arm64 archive is refused (it used to render an Intel-only formula with a
+# Rosetta caveat); the render and the publish both go through require_assets.
+begin_case render_rune_missing_darwin_arm64
+grep -v 'rune-0.1.7-darwin-arm64.tar.gz' "$TD/rune-SHA256SUMS" >"$C/sums"
+run_pub render formula rune 0.1.7 sums
+expect_refusal "missing rune-0.1.7-darwin-arm64.tar.gz"
+end_case
 
 begin_case render_allowlist_arm
 run_pub render allowlist rune 0.1.7 "$TD/rune-SHA256SUMS"
@@ -339,9 +342,21 @@ $(LOG_EDIT)"
 
 case_publish_happy publish_happy_arcanum arcanum
 case_publish_happy publish_happy_rune rune
-case_publish_happy publish_happy_rune_x86only rune-x86only
 
 # ------------------------------------------------------------------ publish: release/tag states
+
+# #1121: a rune release without the macOS arm64 archive is refused before anything is created: no gh call at all (so no
+# release, no tag lookup), no commit, the tap still at origin's main
+setup publish_rune_missing_darwin_arm64 rune
+rm "$C/dist/rune-0.1.7-darwin-arm64.tar.gz"
+(cd "$C/dist" && grep -v 'rune-0.1.7-darwin-arm64.tar.gz' SHA256SUMS >S && mv S SHA256SUMS)
+head_before=$(git -C "$C/origin.git" rev-parse main)
+run_pub publish rune 0.1.7 dist
+expect_refusal "missing rune-0.1.7-darwin-arm64.tar.gz"
+expect_no_gh
+[ "$(git -C "$C/origin.git" rev-parse main)" = "$head_before" ] || bad "origin main moved"
+tap_at_origin
+end_case
 
 setup publish_existing_release arcanum
 mk_fake published none normal

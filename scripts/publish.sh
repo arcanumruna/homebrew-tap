@@ -57,14 +57,8 @@ require_assets() {
   local cli=$1 ver=$2 sums=$3 p
   [ -f "$sums" ] || die "missing SHA256SUMS"
   case $cli in
-    arcanum)
+    arcanum | rune)
       for p in darwin-amd64 darwin-arm64 linux-amd64 linux-arm64; do
-        need_asset "$sums" "$cli-$ver-$p.tar.gz"
-      done
-      need_asset "$sums" "$cli-$ver-windows-amd64.zip"
-      ;;
-    rune)
-      for p in darwin-amd64 linux-amd64 linux-arm64; do
         need_asset "$sums" "$cli-$ver-$p.tar.gz"
       done
       need_asset "$sums" "$cli-$ver-windows-amd64.zip"
@@ -103,8 +97,7 @@ EOF
     echo '  license :cannot_represent'
   fi
   echo
-  if [ -n "$da" ]; then
-    cat <<EOF
+  cat <<EOF
   on_macos do
     on_arm do
       url "$base/$cli-$ver-darwin-arm64.tar.gz"
@@ -116,20 +109,6 @@ EOF
     end
   end
 EOF
-  else
-    cat <<EOF
-  on_macos do
-    on_arm do
-      url "$base/$cli-$ver-darwin-amd64.tar.gz"
-      sha256 "$dm"
-    end
-    on_intel do
-      url "$base/$cli-$ver-darwin-amd64.tar.gz"
-      sha256 "$dm"
-    end
-  end
-EOF
-  fi
   cat <<EOF
 
   on_linux do
@@ -155,21 +134,6 @@ EOF
     bin.install "$cli"
   end
 EOF
-  if [ "$cli" = rune ] && [ -z "$da" ]; then
-    cat <<'EOF'
-
-  def caveats
-    on_macos do
-      on_arm do
-        <<~EOS
-          rune is an Intel (x86_64) build. On Apple Silicon it runs under Rosetta 2.
-          Install Rosetta once with: softwareupdate --install-rosetta --agree-to-license
-        EOS
-      end
-    end
-  end
-EOF
-  fi
   echo
   if [ "$cli" = arcanum ]; then
     cat <<'EOF'
@@ -214,15 +178,11 @@ render_scoop() {
 EOF
 }
 
-# The allowlist is needed only when the macOS arm64 build is absent: the x86-only
-# binary would otherwise fail "brew audit" on Apple Silicon. Shape: a JSON array of
-# formula names (Library/Homebrew/tap.rb, Tap#audit_exception, "when Array").
+# The old x86-only rune release needed an allowlist entry (brew audit refuses an Intel-only binary on Apple Silicon).
+# Every release now has a darwin-arm64 archive, so nothing is rendered; the path stays in managed_paths, so the next
+# publish removes the file from the tap.
 render_allowlist() {
-  local cli=$1 ver=$2 sums=$3
-  [ "$cli" = rune ] || return 0
-  if [ -z "$(sha_of "$sums" "$cli-$ver-darwin-arm64.tar.gz")" ]; then
-    echo '["rune"]'
-  fi
+  return 0
 }
 
 cmd_render() {
